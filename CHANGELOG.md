@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-26
+
+### Security
+- `updater.ApplyInstall`, `Runtime.ApplyUpdate` and `vitra update-apply` keep every file of an update archive inside the folder it installs. Links in an archive were checked by their text only, so an entry behind two links could be written outside. Affects 0.4.0 to 0.10.0, for updates shipped as `.tar.gz` or `.zip`. The archive's checksum is compared with the signed manifest first, so it takes a harmful archive that was signed as an update.
+- Go toolchain 1.26.12 (GO-2026-7049, GO-2026-7051, GO-2026-7052).
+
+### Changed
+- An update archive with a link that leads out of the installed folder, also through other links or to the folder above, is refused. Links to something missing inside it stay allowed, as do the links of macOS frameworks.
+
+### Fixed
+- A new app from `vitra new` requires the same Go version as vitra (1.26.0).
+- macOS 27: the tray panel opens under the menu bar icon again, not in the middle of the screen (#321).
+
 ### Added
 - `Runtime.Observe` and `vitra.Observer`: watch authorized command invocations for logging, metrics and tracing. An observer runs after the capability gateway allowed the call, may add to the handler's context (a trace span), and cannot change the decision, the caller, the input or the result. Denied calls stay in the audit log. See [Observing commands](https://klarlabs-studio.github.io/vitra/guide/commands#observing-commands).
 
@@ -539,7 +552,8 @@ Windows (WebView2) behind `-tags vitra_native`.
 - Quickstart example demonstrating grant → invoke → navigate denial.
 - Klarlabs tooling: Makefile, golangci-lint, coverctl, nox, warden, shared go-ci.
 
-[Unreleased]: https://github.com/klarlabs-studio/vitra/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/vitra/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/klarlabs-studio/vitra/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/klarlabs-studio/vitra/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/klarlabs-studio/vitra/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/klarlabs-studio/vitra/compare/v0.7.1...v0.8.0
