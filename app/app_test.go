@@ -312,7 +312,9 @@ func TestApp_HelpersAndBadInvoke(t *testing.T) {
 		t.Fatalf("wrong type: %s", resp)
 	}
 	application.Quit()
-	<-errCh
+	if err := <-errCh; err != nil {
+		t.Fatalf("run: %v", err)
+	}
 }
 
 func TestApp_OpenAndCloseWindow(t *testing.T) {
