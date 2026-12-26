@@ -131,11 +131,14 @@ func installArchive(kind string, artifact []byte, destPath string) error {
 	if err != nil {
 		return fmt.Errorf("extract update: %w", err)
 	}
-	root, err := bundleRoot(staging)
+	bundle, err := bundleRoot(staging)
 	if err != nil {
 		return err
 	}
-	return swapIn(root, destPath)
+	if err := checkLinks(bundle); err != nil {
+		return fmt.Errorf("extract update: %w", err)
+	}
+	return swapIn(bundle, destPath)
 }
 
 // bundleRoot returns the single top-level directory of an extracted archive,
@@ -206,9 +209,9 @@ func randomSuffix() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// safeJoin maps an archive entry name to a path under root, rejecting
-// absolute names and any ".." segment (with either separator).
-func safeJoin(root, name string) (string, error) {
+// entryPath maps an archive entry name to a path relative to the target
+// folder, rejecting absolute names and any ".." segment (with either separator).
+func entryPath(name string) (string, error) {
 	slashed := strings.ReplaceAll(name, `\`, "/")
 	if slashed == "" || path.IsAbs(slashed) || filepath.IsAbs(name) || filepath.VolumeName(name) != "" {
 		return "", fmt.Errorf("archive entry %q is not a relative path", name)
@@ -218,21 +221,27 @@ func safeJoin(root, name string) (string, error) {
 			return "", fmt.Errorf("archive entry %q escapes the archive", name)
 		}
 	}
-	return filepath.Join(root, filepath.FromSlash(path.Clean(slashed))), nil
+	return filepath.FromSlash(path.Clean(slashed)), nil
 }
 
-// checkLink rejects symlinks whose target is absolute or resolves outside
-// root relative to the link's own directory.
-func checkLink(root, linkPath, target string) error {
-	if target == "" || path.IsAbs(target) || filepath.IsAbs(target) || filepath.VolumeName(target) != "" {
-		return fmt.Errorf("symlink %q -> %q must be relative", linkPath, target)
+// checkLinks rejects a link in the bundle that leads out of it, as the file
+// system resolves it: through other links, and from the folder that gets
+// installed. A link to something that does not exist is allowed.
+func checkLinks(bundle string) error {
+	root, err := os.OpenRoot(bundle)
+	if err != nil {
+		return err
 	}
-	resolved := filepath.Join(filepath.Dir(linkPath), filepath.FromSlash(strings.ReplaceAll(target, `\`, "/")))
-	rel, err := filepath.Rel(root, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("symlink %q -> %q points outside the archive", linkPath, target)
-	}
-	return nil
+	defer func() { _ = root.Close() }()
+	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink == 0 {
+			return err
+		}
+		if _, err := root.Stat(filepath.FromSlash(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("symlink %q does not stay in the bundle: %w", name, err)
+		}
+		return nil
+	})
 }
 
 // budget tracks extracted size and entry count against the limits.
@@ -249,12 +258,12 @@ func (b *budget) entry() error {
 	return nil
 }
 
-// copyLimited copies r to a new file at p, charging the budget.
-func (b *budget) copyLimited(p string, r io.Reader, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+// copyLimited copies r to a new file at p in root, charging the budget.
+func (b *budget) copyLimited(root *os.Root, p string, r io.Reader, mode os.FileMode) error {
+	if err := root.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm()|0o600)
+	f, err := root.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm()|0o600)
 	if err != nil {
 		return err
 	}
@@ -273,7 +282,12 @@ func (b *budget) copyLimited(p string, r io.Reader, mode os.FileMode) error {
 	return nil
 }
 
-func extractZip(artifact []byte, root string) error {
+func extractZip(artifact []byte, dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	zr, err := zip.NewReader(bytes.NewReader(artifact), int64(len(artifact)))
 	if err != nil {
 		return err
@@ -283,14 +297,14 @@ func extractZip(artifact []byte, root string) error {
 		if err := b.entry(); err != nil {
 			return err
 		}
-		p, err := safeJoin(root, f.Name)
+		p, err := entryPath(f.Name)
 		if err != nil {
 			return err
 		}
 		mode := f.Mode()
 		switch {
 		case mode.IsDir():
-			if err := os.MkdirAll(p, 0o755); err != nil {
+			if err := root.MkdirAll(p, 0o755); err != nil {
 				return err
 			}
 		case mode&os.ModeSymlink != 0:
@@ -311,7 +325,7 @@ func extractZip(artifact []byte, root string) error {
 			if err != nil {
 				return err
 			}
-			err = b.copyLimited(p, rc, mode)
+			err = b.copyLimited(root, p, rc, mode)
 			_ = rc.Close()
 			if err != nil {
 				return err
@@ -323,7 +337,12 @@ func extractZip(artifact []byte, root string) error {
 	return nil
 }
 
-func extractTarGz(artifact []byte, root string) error {
+func extractTarGz(artifact []byte, dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	gz, err := gzip.NewReader(bytes.NewReader(artifact))
 	if err != nil {
 		return err
@@ -342,13 +361,13 @@ func extractTarGz(artifact []byte, root string) error {
 		if err := b.entry(); err != nil {
 			return err
 		}
-		p, err := safeJoin(root, h.Name)
+		p, err := entryPath(h.Name)
 		if err != nil {
 			return err
 		}
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(p, 0o755); err != nil {
+			if err := root.MkdirAll(p, 0o755); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
@@ -356,7 +375,7 @@ func extractTarGz(artifact []byte, root string) error {
 				return err
 			}
 		case tar.TypeReg:
-			if err := b.copyLimited(p, tr, os.FileMode(h.Mode)); err != nil {
+			if err := b.copyLimited(root, p, tr, os.FileMode(h.Mode)); err != nil {
 				return err
 			}
 		case tar.TypeXGlobalHeader:
@@ -367,12 +386,9 @@ func extractTarGz(artifact []byte, root string) error {
 	}
 }
 
-func makeLink(root, p, target string) error {
-	if err := checkLink(root, p, target); err != nil {
+func makeLink(root *os.Root, p, target string) error {
+	if err := root.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	return os.Symlink(target, p)
+	return root.Symlink(target, p)
 }
