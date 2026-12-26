@@ -377,7 +377,7 @@ Then re-run ` + "`vitra generate typescript --app . --out frontend/vitra-client.
 
 // scaffoldGoVersion is the go directive of go.klarlabs.de/vitra's go.mod; a
 // generated app may not declare an older one.
-const scaffoldGoVersion = "1.26.2"
+const scaffoldGoVersion = "1.26.0"
 
 func scaffoldGoMod(modPath string) string {
 	body := "module " + modPath + "\n\ngo " + scaffoldGoVersion + "\n\nrequire go.klarlabs.de/vitra v" + vitra.Version + "\n"

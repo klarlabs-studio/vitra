@@ -2,4 +2,4 @@ module go.klarlabs.de/vitra
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.12
